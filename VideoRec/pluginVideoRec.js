@@ -1,10 +1,10 @@
 /*
-    VideoRec v1.4.1 by AAD
+    VideoRec v1.4.2 by AAD
     ----------------------
     https://github.com/AmateurAudioDude/FM-DX-Webserver-Plugin-Video-Recorder
 
     Original concept taken from the Audio Recorder plugin by mrwish7: https://github.com/mrwish7/webserver-audio-recorder
-    Metrics Monitor design taken from the Metrics Monitor plugin by Highpoint2000: https://github.com/Highpoint2000/MetricsMonitor
+    Metrics Monitor design from the Metrics Monitor plugin by Highpoint2000: https://github.com/Highpoint2000/MetricsMonitor
 
     Records the server's MP3 audio stream together with the live signal, RDS and TX data, then saves both as an
     MP4 video of the data panel. Everything happens in the browser.
@@ -31,18 +31,22 @@
         peakMode: 'dynamic',
         peakColorFixed: 'rgb(251, 174, 38)'
     };
-    // Per quality (right-click menu): video size, its size with "16:9 Aspect Ratio", H.264 quantizer qp (0-51, lower = better
+    // Per quality (right-click menu): video size, its size with "16:9 Aspect Ratio" and "9:16", H.264 quantizer qp (0-51, lower = better
     // quality, each +6 roughly halves the video part of the file) and full picture interval in ms. Used by both the browser's
     // encoder and VideoRec's.
     const QUALITY_SETTINGS = {
-        high: { width: 1344, height: 576, aspect169: { width: 1280, height: 720 }, qp: 18, keyframeIntervalMs: 4000 },
-        low: { width: 952, height: 408, aspect169: { width: 854, height: 480 }, qp: 24, keyframeIntervalMs: 8000 }
+        high: { width: 1344, height: 576, aspect169: { width: 1280, height: 720 }, aspect916: { width: 720, height: 1280 }, qp: 18, keyframeIntervalMs: 4000 },
+        low: { width: 952, height: 408, aspect169: { width: 854, height: 480 }, aspect916: { width: 480, height: 854 }, qp: 24, keyframeIntervalMs: 8000 }
     };
     // The panel's text only fits this wide for its height. A taller video keeps that width and gets taller rows instead.
     const LAYOUT_MIN_ASPECT = 1344 / 576;
+    // Portrait videos use a two-column layout this wide (px), enough for RadioText's 64 characters.
+    const PORTRAIT_WIDTH = 460;
+    // Share of a portrait video's height kept for the "Station Logo" panel.
+    const PORTRAIT_LOGO_SHARE = 0.25;
 
     // const plugin update checker variables
-    const pluginVersion = '1.4.1';
+    const pluginVersion = '1.4.2';
     const pluginName = "VideoRec";
     const pluginHomepageUrl = "https://github.com/AmateurAudioDude/FM-DX-Webserver-Plugin-Video-Recorder";
     const pluginUpdateUrl = "https://raw.githubusercontent.com/AmateurAudioDude/FM-DX-Webserver-Plugin-Video-Recorder/refs/heads/main/VideoRec/pluginVideoRec.js";
@@ -57,6 +61,7 @@
     const METRICS_STYLE_KEY = 'videorec-metrics-style';
     const STATION_LOGO_KEY = 'videorec-station-logo';
     const ASPECT_169_KEY = 'videorec-aspect-16-9';
+    const ASPECT_916_KEY = 'videorec-aspect-9-16';
     const QUICKTIME_COPY_KEY = 'videorec-quicktime-copy';
     // Started together, Safari keeps only the last download and Firefox reverses them.
     const QUICKTIME_COPY_DELAY_MS = 1000;
@@ -226,7 +231,23 @@
 .vr-mm-sig-unit { font-size: 40%; color: #888; }
 .vr-mm-mp { font-size: 8px; }
 .vr-mm-mp-label { color: #38bdf8; }
-.vr-mm-icon { font-family: "Font Awesome 6 Free"; font-weight: 900; font-style: normal; }`;
+.vr-mm-icon { font-family: "Font Awesome 6 Free"; font-weight: 900; font-style: normal; }
+/* Portrait ("9:16 Aspect Ratio"): two columns, the wide items on rows of their own */
+.vr-portrait .vr-row { display: contents; }
+.vr-portrait .vr-data { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-areas: "ps ps" "freq freq" "pi signal" "aci cci" "status status" "rt rt" "tx tx"; }
+.vr-portrait .vr-data.vr-mm { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-areas: "ps ps" "freq freq" "pi pi" "aci cci" "mm mm" "rt rt" "tx tx"; }
+.vr-portrait .vr-cell-ps { grid-area: ps; }
+.vr-portrait .vr-cell-freq { grid-area: freq; }
+.vr-portrait .vr-cell-pi { grid-area: pi; }
+.vr-portrait .vr-cell-signal { grid-area: signal; }
+.vr-portrait .vr-cell-aci { grid-area: aci; }
+.vr-portrait .vr-cell-cci { grid-area: cci; }
+.vr-portrait .vr-cell-logo { grid-row: aci; grid-column: 1 / -1; }
+.vr-portrait .vr-status { grid-area: status; }
+/* Its content is positioned inside, so the row needs a height of its own */
+.vr-portrait .vr-mm-cell { grid-area: mm; min-height: 150px; }
+.vr-portrait .vr-cell-rt { grid-area: rt; }
+.vr-portrait .vr-cell-tx { grid-area: tx; }`;
 
     // "Webserver Theme" colours.
     const THEME_CSS = `
@@ -244,11 +265,11 @@
     // Long PS under PS, only when the recording has it. Monospace at 9px fits its 32 characters, the ellipsis is a fallback.
     const LPS_HTML = '<span class="vr-sub vr-lps" data-vr="lps"></span>';
     const PI_FREQ_HTML = `
-        <div class="vr-cell vr-span-2"><span class="vr-label">PI code</span><span class="vr-sub" data-vr="regularPi"></span><span class="vr-value" data-vr="pi"></span></div>
-        <div class="vr-cell vr-span-2"><span class="vr-label">Frequency</span><span class="vr-sub" data-vr="tuner"></span><span class="vr-value" data-vr="freq"></span></div>`;
+        <div class="vr-cell vr-span-2 vr-cell-pi"><span class="vr-label">PI code</span><span class="vr-sub" data-vr="regularPi"></span><span class="vr-value" data-vr="pi"></span></div>
+        <div class="vr-cell vr-span-2 vr-cell-freq"><span class="vr-label">Frequency</span><span class="vr-sub" data-vr="tuner"></span><span class="vr-value" data-vr="freq"></span></div>`;
     const RT_TX_HTML = `
-        <div class="vr-cell vr-span-4 vr-keep"><span class="vr-label">RadioText</span><span class="vr-value vr-rt" data-vr="rt"></span></div>
-        <div class="vr-cell vr-span-2 vr-keep">
+        <div class="vr-cell vr-span-4 vr-keep vr-cell-rt"><span class="vr-label">RadioText</span><span class="vr-value vr-rt" data-vr="rt"></span></div>
+        <div class="vr-cell vr-span-2 vr-keep vr-cell-tx">
             <div class="vr-tx-body" data-vr="txBody" hidden>
                 <span class="vr-tx-name" data-vr="txName"></span>
                 <span class="vr-tx-city"><span data-vr="txCity"></span> <span class="vr-tx-small">[<span data-vr="txItu"></span>]</span></span>
@@ -257,18 +278,18 @@
         </div>`;
 
     const ACI_CCI_HTML = `
-        <div class="vr-cell"><span class="vr-label">ACI</span><span class="vr-value" data-vr="aci"></span></div>
-        <div class="vr-cell"><span class="vr-label">CCI</span><span class="vr-value" data-vr="cci"></span></div>`;
+        <div class="vr-cell vr-cell-aci"><span class="vr-label">ACI</span><span class="vr-value" data-vr="aci"></span></div>
+        <div class="vr-cell vr-cell-cci"><span class="vr-label">CCI</span><span class="vr-value" data-vr="cci"></span></div>`;
     // "Station Logo": the logo panel takes the ACI and CCI cells' place.
     const LOGO_HTML = `
-        <div class="vr-cell vr-span-2"><span class="vr-logo"></span></div>`;
+        <div class="vr-cell vr-span-2 vr-cell-logo"><span class="vr-logo"></span></div>`;
 
     // parts: { logo, lps } for the optional parts.
     function panelHtml(parts) {
         return `
 <div class="vr-data">
     <div class="vr-row">
-        <div class="vr-cell vr-span-2">${PS_HTML}${parts.lps ? LPS_HTML : ''}</div>${parts.logo ? LOGO_HTML : ACI_CCI_HTML}
+        <div class="vr-cell vr-span-2 vr-cell-ps">${PS_HTML}${parts.lps ? LPS_HTML : ''}</div>${parts.logo ? LOGO_HTML : ACI_CCI_HTML}
         <div class="vr-cell vr-span-2 vr-status">
             <span class="vr-pty" data-vr="pty"></span>
             <span class="vr-flags">
@@ -281,7 +302,7 @@
         </div>
     </div>
     <div class="vr-row">${PI_FREQ_HTML}
-        <div class="vr-cell vr-span-2">
+        <div class="vr-cell vr-span-2 vr-cell-signal">
             <span class="vr-label">Signal</span>
             <span class="vr-peak" data-vr="peak"></span>
             <span class="vr-value"><span data-vr="sigInt"></span><span class="vr-faint" data-vr="sigDec"></span> <span class="vr-unit" data-vr="sigUnit"></span></span>
@@ -298,7 +319,7 @@
     function metricsPanelHtml(parts) {
         return `
 <div class="vr-data vr-mm">
-    <div class="vr-cell vr-span-2">${PS_HTML}${parts.lps ? LPS_HTML : ''}</div>${parts.logo ? LOGO_HTML : ACI_CCI_HTML}
+    <div class="vr-cell vr-span-2 vr-cell-ps">${PS_HTML}${parts.lps ? LPS_HTML : ''}</div>${parts.logo ? LOGO_HTML : ACI_CCI_HTML}
     <div class="vr-cell vr-mm-cell">
         <div class="vr-mm-inner">
             <span class="vr-mm-left">
@@ -345,6 +366,7 @@
     let metricsStyle = loadMetricsStyle();
     let stationLogo = loadStationLogo();
     let aspect169 = loadAspect169();
+    let aspect916 = loadAspect916() && !aspect169;
     let quickTimeCopy = loadQuickTimeCopy();
     let preRollOn = loadPreRoll();
     let preRoll = null;
@@ -491,8 +513,25 @@
 
     function saveAspect169(value) {
         aspect169 = value;
+        if (value) saveAspect916(false);
         try {
             window.localStorage.setItem(ASPECT_169_KEY, value ? '1' : '0');
+        } catch (_error) {}
+    }
+
+    function loadAspect916() {
+        try {
+            return window.localStorage.getItem(ASPECT_916_KEY) === '1';
+        } catch (_error) {
+            return false;
+        }
+    }
+
+    function saveAspect916(value) {
+        aspect916 = value;
+        if (value) saveAspect169(false);
+        try {
+            window.localStorage.setItem(ASPECT_916_KEY, value ? '1' : '0');
         } catch (_error) {}
     }
 
@@ -604,6 +643,7 @@
             ['Average Signal', averageSignal, () => saveAverageSignal(!averageSignal)],
             ['High Quality', quality === 'high', () => saveQuality(quality === 'high' ? 'low' : 'high')],
             ['16:9 Aspect Ratio', aspect169, () => saveAspect169(!aspect169)],
+            ['9:16 Aspect Ratio (Shorts)', aspect916, () => saveAspect916(!aspect916)],
             ['QuickTime Compatible Copy', quickTimeCopy, () => saveQuickTimeCopy(!quickTimeCopy)]
         ];
         if (PRE_ROLL_ENABLED) items.push([`Pre-roll (${PRE_ROLL_SECONDS} sec)`, preRollOn, () => savePreRoll(!preRollOn)]);
@@ -705,6 +745,14 @@
         audioSocket.addEventListener('close', () => {
             if (!cap.closed) cap.onClose?.();
         });
+        // Start from what the page shows, the audio can arrive before the first data message.
+        const shown = window.parsedData;
+        if (shown) {
+            // The page puts underscores in its copy of the PS when that option is on.
+            const ps = document.getElementById('ps-underscores')?.checked ? String(shown.ps || '').replaceAll('_', ' ') : shown.ps;
+            recordData(cap, { data: JSON.stringify({ ...shown, ps }) });
+            cap.readings = 0;
+        }
         attachDataSocket(cap);
         return cap;
     }
@@ -1035,7 +1083,7 @@
         encoding = controller;
         setButton('busy', '0%');
         const settings = QUALITY_SETTINGS[quality] || QUALITY_SETTINGS.high;
-        const { width, height } = aspect169 ? settings.aspect169 : settings;
+        const { width, height } = aspect916 ? settings.aspect916 : (aspect169 ? settings.aspect169 : settings);
         const timestampAt = includeTimestamp ? formatTimestamp : null;
         try {
             const startedAt = rec.audio[0][0];
@@ -1680,13 +1728,30 @@
         saved.forEach(([el, text]) => { el.textContent = text; });
     }
 
+    // Portrait "Station Logo": the logo panel gets PORTRAIT_LOGO_SHARE of the height. The PTY panel keeps its size and
+    // RadioText/TX never grow, so the other text gives up room if needed.
+    function growPortraitLogo(stage, panel, height) {
+        const logo = panel.querySelector('.vr-cell-logo');
+        if (!logo) return;
+        const grown = Number.parseFloat(stage.style.getPropertyValue('--vr-grow')) || 1;
+        panel.querySelector('.vr-status')?.style.setProperty('--vr-grow', String(grown));
+        logo.style.minHeight = `${height * PORTRAIT_LOGO_SHARE}px`;
+        let value = grown;
+        for (let i = 0; i < 12 && value > 1 && panel.scrollHeight > panel.clientHeight + 1; i++) {
+            value = Math.max(1, 1 + (value - 1) * 0.8 - 0.005);
+            stage.style.setProperty('--vr-grow', String(value));
+        }
+        const over = panel.scrollHeight - panel.clientHeight;
+        if (over > 1) logo.style.minHeight = `${Math.max(0, height * PORTRAIT_LOGO_SHARE - over)}px`;
+    }
+
     // Shadow root, so the page's CSS can't reach it.
     // parts: { metrics, logo, lps } picks the layout.
     async function measureRecordingVideoLayout(aspect, themed = false, parts = {}) {
         const host = document.createElement('div');
         host.style.cssText = 'position:fixed;left:0;top:0;visibility:hidden;pointer-events:none;';
         const root = host.attachShadow({ mode: 'open' });
-        root.innerHTML = `<style>${PANEL_CSS}${themed ? THEME_CSS : ''}</style><div class="vr-stage">${HEADER_HTML}<div class="vr-body">${parts.metrics ? metricsPanelHtml(parts) : panelHtml(parts)}</div></div>`;
+        root.innerHTML = `<style>${PANEL_CSS}${themed ? THEME_CSS : ''}</style><div class="vr-stage${aspect < 1 ? ' vr-portrait' : ''}">${HEADER_HTML}<div class="vr-body">${parts.metrics ? metricsPanelHtml(parts) : panelHtml(parts)}</div></div>`;
         const stage = root.querySelector('.vr-stage');
         const header = root.querySelector('.vr-header');
         const titleEl = header.querySelector('.vr-title');
@@ -1705,17 +1770,27 @@
             if (document.fonts?.load) await Promise.all([...fonts].map(font => document.fonts.load(font).catch(() => {})));
             if (document.fonts?.ready) await document.fonts.ready;
 
-            const fitAspect = Math.max(aspect, LAYOUT_MIN_ASPECT);
-            let width = 800;
-            for (let i = 0; i < 4; i++) {
-                stage.style.width = `${width}px`;
-                const next = stage.getBoundingClientRect().height * fitAspect;
-                if (Math.abs(next - width) < 0.5) break;
-                width = next;
-            }
-            if (aspect < fitAspect) {
-                stage.style.height = `${stage.getBoundingClientRect().width / aspect}px`;
-                growRecordingVideoText(stage, panel, fitAspect / aspect);
+            if (aspect < 1) {
+                stage.style.width = `${PORTRAIT_WIDTH}px`;
+                const natural = stage.getBoundingClientRect().height;
+                const height = Math.max(natural, PORTRAIT_WIDTH / aspect);
+                stage.style.width = `${height * aspect}px`;
+                stage.style.height = `${height}px`;
+                if (height > natural) growRecordingVideoText(stage, panel, height / natural);
+                growPortraitLogo(stage, panel, height);
+            } else {
+                const fitAspect = Math.max(aspect, LAYOUT_MIN_ASPECT);
+                let width = 800;
+                for (let i = 0; i < 4; i++) {
+                    stage.style.width = `${width}px`;
+                    const next = stage.getBoundingClientRect().height * fitAspect;
+                    if (Math.abs(next - width) < 0.5) break;
+                    width = next;
+                }
+                if (aspect < fitAspect) {
+                    stage.style.height = `${stage.getBoundingClientRect().width / aspect}px`;
+                    growRecordingVideoText(stage, panel, fitAspect / aspect);
+                }
             }
 
             const origin = stage.getBoundingClientRect();

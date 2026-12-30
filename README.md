@@ -14,6 +14,10 @@ Metrics Monitor design taken from the [Metrics Monitor plugin by Highpoint2000](
 
 Configuration options found in `pluginVideoRec.js`
 
+v1.4.2
+------
+* Added "9:16 Aspect Ratio" option to the right-click menu
+
 v1.4.1
 ------
 * Added "16:9 Aspect Ratio" option to the right-click menu
